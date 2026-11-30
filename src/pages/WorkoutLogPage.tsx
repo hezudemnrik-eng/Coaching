@@ -32,6 +32,8 @@ import { useSimpleMode } from '../lib/detailLevel'
 import { nextTrainingPlan } from '../lib/nextStep'
 import { plannedUnitFor } from '../lib/schedule'
 import { triggerAutoSync } from '../features/obsidianSync/autoSync'
+import PlanUpdateSheet from '../components/PlanUpdateSheet'
+import { diffPlan, type PlanChange } from '../lib/planSync'
 
 type Ctx = { athlete: Athlete }
 
@@ -233,9 +235,60 @@ export default function WorkoutLogPage() {
     await db.workoutLogs.update(log.id, { notes })
   }
 
+  // Nach dem Beenden: Abweichungen vom Trainingstag, die in den Plan übernommen werden können.
+  const [planUpdate, setPlanUpdate] = useState<{ planId: string; changes: PlanChange[] } | null>(null)
+
   async function completeWorkout() {
     if (!currentLog) return
     await db.workoutLogs.update(currentLog.id, { completedAt: new Date().toISOString() })
+    triggerAutoSync()
+    // Nur fragen, wenn der Trainingstag noch existiert und sich wirklich etwas geändert hat.
+    const planId = currentLog.trainingPlanId
+    if (!planId || !planMap.has(planId)) return
+    const planRows = await db.trainingPlanExercises.where('planId').equals(planId).toArray()
+    const logRows = await db.workoutLogExercises.where('workoutLogId').equals(currentLog.id).toArray()
+    const sets = logRows.length ? await db.workoutSets.where('workoutLogExerciseId').anyOf(logRows.map((r) => r.id)).toArray() : []
+    const changes = diffPlan(
+      planRows,
+      logRows.map((r) => ({ rowId: r.id, exerciseId: r.exerciseId, order: r.order ?? 0, sets: sets.filter((x) => x.workoutLogExerciseId === r.id) })),
+    )
+    if (changes.length) setPlanUpdate({ planId, changes })
+  }
+
+  async function applyPlanChanges(planId: string, selected: PlanChange[]) {
+    await db.transaction('rw', db.trainingPlanExercises, async () => {
+      const existing = await db.trainingPlanExercises.where('planId').equals(planId).toArray()
+      let order = nextOrder(existing)
+      for (const c of selected) {
+        if (c.kind === 'update') await db.trainingPlanExercises.update(c.planExerciseId, c.patch)
+        else if (c.kind === 'remove') await db.trainingPlanExercises.delete(c.planExerciseId)
+        else if (c.kind === 'add') {
+          await db.trainingPlanExercises.add({
+            id: crypto.randomUUID(),
+            planId,
+            exerciseId: c.exerciseId,
+            order: order++,
+            sets: c.sets,
+            reps: c.reps,
+            targetWeightKg: c.targetWeightKg,
+            ...(c.warmupSets ? { warmupSets: c.warmupSets } : {}),
+          })
+        }
+      }
+      const reorder = selected.find((c) => c.kind === 'order')
+      if (reorder) {
+        // Heute trainierte Übungen in Log-Reihenfolge, übrige Planübungen dahinter.
+        const rows = (await db.trainingPlanExercises.where('planId').equals(planId).sortBy('order'))
+        const rank = (id: string) => {
+          const i = reorder.orderedExerciseIds.indexOf(id)
+          return i === -1 ? Number.MAX_SAFE_INTEGER : i
+        }
+        const sorted = [...rows].sort((a, b) => rank(a.exerciseId) - rank(b.exerciseId) || a.order - b.order)
+        for (let i = 0; i < sorted.length; i++) await db.trainingPlanExercises.update(sorted[i].id, { order: i })
+      }
+    })
+    haptic('success')
+    setPlanUpdate(null)
     triggerAutoSync()
   }
 
@@ -374,6 +427,15 @@ export default function WorkoutLogPage() {
           )}
         </Card>
       </div>
+
+      <PlanUpdateSheet
+        open={planUpdate !== null}
+        planName={planUpdate ? (planMap.get(planUpdate.planId)?.phaseName ?? '') : ''}
+        changes={planUpdate?.changes ?? []}
+        exerciseName={(id) => exerciseMap.get(id)?.name ?? 'Übung'}
+        onApply={(selected) => planUpdate && void applyPlanChanges(planUpdate.planId, selected)}
+        onSkip={() => setPlanUpdate(null)}
+      />
 
       <ExercisePickerSheet
         open={picker !== null}
