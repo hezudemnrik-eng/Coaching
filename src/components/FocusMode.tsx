@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CircleCheck, X } from 'lucide-react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { getLastExercisePerformance } from '../db/queries'
@@ -117,6 +117,16 @@ export default function FocusMode({
   const allDone = (allSets ?? []).length > 0 && (allSets ?? []).every((s) => s.done)
   const devices = trackedDeviceFields(exercise).filter((f) => exercise?.[f.key] !== undefined)
 
+  const meta = [
+    exercise?.muscleGroup,
+    planExercise ? `Plan ${planExercise.sets}×${planExercise.reps}` : undefined,
+    ...devices.map((f) => `${f.label} ${exercise![f.key]!.toLocaleString('de-DE')}`),
+  ].filter(Boolean)
+  const rowDone = (rowId: string) => {
+    const s = setsOf(rowId)
+    return s.length > 0 && s.every((x) => x.done)
+  }
+
   return createPortal(
     <div
       className="anim-page fixed inset-0 z-50 flex flex-col bg-bg"
@@ -131,106 +141,125 @@ export default function FocusMode({
         if (Math.abs(dx) > 70) go(dx < 0 ? 1 : -1)
       }}
     >
-      <div className="flex items-center justify-between gap-2 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2">
-        <span className="text-xs font-medium text-muted">
-          Übung {index + 1} / {rows.length}
-        </span>
-        <RestTimer />
-        <button type="button" onClick={onClose} aria-label="Fokus-Modus schließen" className="grid h-9 w-9 place-items-center rounded-full bg-surface-2 text-muted active:scale-90">
-          <X size={18} />
-        </button>
-      </div>
-
-      <div className="mx-auto flex w-full max-w-md flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
-        <div className="flex items-center gap-3">
-          {exercise?.imageDataUrl && <img src={exercise.imageDataUrl} alt="" className="h-14 w-14 shrink-0 rounded-xl object-cover" />}
-          <div className="min-w-0">
-            <h2 className="text-2xl font-bold leading-tight text-fg">{exercise?.name ?? 'Übung'}</h2>
-            <p className="text-xs text-muted">
-              {[
-                planExercise ? `Plan ${planExercise.sets}×${planExercise.reps}` : undefined,
-                ...devices.map((f) => `${f.label} ${exercise![f.key]!.toLocaleString('de-DE')}`),
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-          </div>
+      {/* Kopf: Schließen, Position und je Übung ein Fortschrittssegment. */}
+      <div className="mx-auto flex w-full max-w-md flex-col gap-2.5 px-4 pt-[max(0.75rem,env(safe-area-inset-top))]">
+        <div className="grid grid-cols-[2.25rem_1fr_2.25rem] items-center">
+          <button type="button" onClick={onClose} aria-label="Fokus-Modus schließen" className="grid h-9 w-9 place-items-center rounded-full bg-surface-2 text-muted transition active:scale-90">
+            <X size={18} />
+          </button>
+          <span className="text-center text-xs font-medium uppercase tracking-wider text-muted">
+            Übung {index + 1} von {rows.length}
+          </span>
+          <span />
         </div>
-        {exercise?.notes && <p className="rounded-xl bg-surface-2 px-3 py-2 text-xs text-muted">{exercise.notes}</p>}
-
-        {/* Satz-Punkte: Antippen wählt einen anderen Satz zum Bearbeiten. */}
-        <div className="flex flex-wrap gap-2">
-          {sets.map((s) => (
+        <div className="flex gap-1">
+          {rows.map((r, i) => (
             <button
-              key={s.id}
+              key={r.id}
               type="button"
-              onClick={() => setPickedSetId(s.id)}
-              aria-label={`${s.warmup ? 'Aufwärmsatz' : 'Satz'} ${s.setNumber}`}
-              className={`grid h-9 w-9 place-items-center rounded-full border text-xs font-semibold tabular-nums transition ${
-                s.done ? 'border-accent bg-accent text-accent-fg' : s.warmup ? 'border-dashed border-accent text-accent' : 'border-border text-muted'
-              } ${current?.id === s.id ? 'ring-2 ring-accent ring-offset-2 ring-offset-bg' : ''}`}
-            >
-              {s.done ? <Check size={15} strokeWidth={3} /> : s.warmup ? 'W' : s.setNumber}
-            </button>
+              onClick={() => {
+                setIndex(i)
+                setPickedSetId(null)
+              }}
+              aria-label={`Zu Übung ${i + 1}`}
+              className={`h-1.5 flex-1 rounded-full transition-colors ${i === index ? 'bg-accent' : rowDone(r.id) ? 'bg-accent/45' : 'bg-border'}`}
+            />
           ))}
         </div>
-
-        {current ? (
-          <div className="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-4">
-            <div className="flex items-baseline justify-between">
-              <span className="text-lg font-semibold text-fg">{current.warmup ? 'Aufwärmsatz' : `Satz ${current.setNumber}`}</span>
-              {before && (
-                <span className="text-xs text-muted">
-                  Letztes Mal: {before.reps ?? '–'} × {before.weightKg !== undefined ? units.format(before.weightKg, 'weight') : '–'}
-                </span>
-              )}
-            </div>
-            <label className="flex flex-col gap-1">
-              <span className="text-xs text-muted">Wiederholungen</span>
-              <Stepper
-                value={current.reps}
-                step={1}
-                decimals={0}
-                label="Wiederholungen"
-                inputClassName="text-3xl! font-bold h-14"
-                onChange={(n) => db.workoutSets.update(current.id, { reps: n === undefined ? undefined : Math.round(n) })}
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-xs text-muted">Gewicht ({units.label('weight')})</span>
-              <Stepper
-                value={units.show(current.weightKg, 'weight', 1)}
-                step={displayStep}
-                label="Gewicht"
-                inputClassName="text-3xl! font-bold h-14"
-                onChange={(n) => db.workoutSets.update(current.id, { weightKg: units.parse(n, 'weight') })}
-              />
-            </label>
-            {current.done ? (
-              <Button onClick={() => void db.workoutSets.update(current.id, { done: false })}>Wieder öffnen</Button>
-            ) : (
-              <Button variant="primary" className="py-4 text-base" onClick={() => void complete()}>
-                <Check size={18} className="mr-1 inline" strokeWidth={3} /> Satz erledigt
-              </Button>
-            )}
-          </div>
-        ) : (
-          <div className="rounded-2xl border border-ok/50 bg-surface p-4 text-center text-sm text-ok">
-            {allDone ? 'Alle Sätze erledigt 🎉' : 'Diese Übung ist fertig.'}
-          </div>
-        )}
-
-        {showTechnique && (sets.some((s) => s.done) || row.technique !== undefined) && (
-          <TechniqueRating
-            size="lg"
-            value={row.technique}
-            previous={last?.technique}
-            onChange={(n) => db.workoutLogExercises.update(row.id, { technique: n })}
-          />
-        )}
       </div>
 
-      <div className="mx-auto grid w-full max-w-md grid-cols-2 gap-2 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      {/* Mitte: alles zentriert, bei wenig Inhalt auch senkrecht in der Mitte. */}
+      <div className="flex-1 overflow-y-auto overscroll-contain">
+        <div key={row.id} className="anim-page mx-auto flex min-h-full w-full max-w-md flex-col justify-center gap-5 px-4 py-6">
+          <div className="flex flex-col items-center gap-2 text-center">
+            {exercise?.imageDataUrl && <img src={exercise.imageDataUrl} alt="" className="h-20 w-20 rounded-2xl object-cover shadow-lg shadow-black/30" />}
+            <h2 className="text-3xl font-bold leading-tight text-balance text-fg">{exercise?.name ?? 'Übung'}</h2>
+            {meta.length > 0 && <p className="text-sm text-muted">{meta.join(' · ')}</p>}
+            {exercise?.notes && <p className="max-w-xs rounded-xl bg-surface-2 px-3 py-1.5 text-xs text-muted">{exercise.notes}</p>}
+          </div>
+
+          {/* Satz-Punkte: Antippen wählt einen anderen Satz zum Bearbeiten. */}
+          <div className="flex flex-wrap justify-center gap-2">
+            {sets.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setPickedSetId(s.id)}
+                aria-label={`${s.warmup ? 'Aufwärmsatz' : 'Satz'} ${s.setNumber}`}
+                className={`grid h-10 w-10 place-items-center rounded-full border text-sm font-semibold tabular-nums transition active:scale-90 ${
+                  s.done ? 'border-accent bg-accent text-accent-fg' : s.warmup ? 'border-dashed border-accent text-accent' : 'border-border bg-surface text-muted'
+                } ${current?.id === s.id ? 'ring-2 ring-accent ring-offset-2 ring-offset-bg' : ''}`}
+              >
+                {s.done ? <Check size={16} strokeWidth={3} /> : s.warmup ? 'W' : s.setNumber}
+              </button>
+            ))}
+          </div>
+
+          {current ? (
+            <div className="flex flex-col gap-5 rounded-3xl border border-border bg-surface p-5 shadow-xl shadow-black/30">
+              <div className="flex flex-col items-center gap-0.5 text-center">
+                <span className="text-lg font-semibold text-fg">
+                  {current.warmup ? 'Aufwärmsatz' : `Satz ${current.setNumber} von ${sets.length}`}
+                </span>
+                <span className="text-xs text-muted">
+                  {before
+                    ? `Letztes Mal: ${before.reps ?? '–'} × ${before.weightKg !== undefined ? units.format(before.weightKg, 'weight') : '–'}`
+                    : 'Noch kein Vergleich vom letzten Mal'}
+                </span>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-center text-[11px] font-medium uppercase tracking-wider text-muted">Wiederholungen</span>
+                <Stepper
+                  value={current.reps}
+                  step={1}
+                  decimals={0}
+                  label="Wiederholungen"
+                  inputClassName="text-4xl! font-bold h-16 tabular-nums"
+                  onChange={(n) => db.workoutSets.update(current.id, { reps: n === undefined ? undefined : Math.round(n) })}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-center text-[11px] font-medium uppercase tracking-wider text-muted">Gewicht ({units.label('weight')})</span>
+                <Stepper
+                  value={units.show(current.weightKg, 'weight', 1)}
+                  step={displayStep}
+                  label="Gewicht"
+                  inputClassName="text-4xl! font-bold h-16 tabular-nums"
+                  onChange={(n) => db.workoutSets.update(current.id, { weightKg: units.parse(n, 'weight') })}
+                />
+              </div>
+              {current.done ? (
+                <Button onClick={() => void db.workoutSets.update(current.id, { done: false })}>Wieder öffnen</Button>
+              ) : (
+                <Button variant="primary" className="rounded-2xl! py-4 text-base font-semibold" onClick={() => void complete()}>
+                  <Check size={18} className="mr-1.5 inline -translate-y-px" strokeWidth={3} /> Satz erledigt
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-1 rounded-3xl border border-ok/50 bg-surface p-6 text-center">
+              <CircleCheck size={32} className="text-ok" />
+              <span className="text-base font-semibold text-fg">{allDone ? 'Alle Sätze erledigt' : 'Übung fertig'}</span>
+              <span className="text-xs text-muted">{allDone ? 'Stark! Du kannst das Training jetzt beenden.' : 'Wische weiter zur nächsten Übung.'}</span>
+            </div>
+          )}
+
+          <div className="flex justify-center">
+            <RestTimer />
+          </div>
+
+          {showTechnique && (sets.some((s) => s.done) || row.technique !== undefined) && (
+            <TechniqueRating
+              size="lg"
+              value={row.technique}
+              previous={last?.technique}
+              onChange={(n) => db.workoutLogExercises.update(row.id, { technique: n })}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="mx-auto grid w-full max-w-md grid-cols-2 gap-2 px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <Button onClick={() => go(-1)} disabled={index === 0}>
           <ChevronLeft size={16} className="mr-1 inline" /> Zurück
         </Button>
