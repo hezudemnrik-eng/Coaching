@@ -49,7 +49,7 @@ import {
   TAB_LABELS,
   TRACKING_CARDS,
   TRACKING_VALUES,
-  TRAINING_CARDS,
+  TRAINING_CARDS, LOG_LOOK_OPTIONS,
   type SectionKey,
 } from '../lib/settingsMeta'
 import { shareOrDownloadFile } from '../lib/share'
@@ -574,6 +574,11 @@ function TrainingSection({ athlete }: { athlete: Athlete }) {
       </Group>
       <Group title="Muskeln" footer="Das Wochenvolumen (MV/MEV/MAV/MRV) steht immer im Trainingsplan.">
         <Toggle label="Muskel-Heatmap" hint="Figur im Log und im Plan" on={prefs.showHeatmap} onChange={(v) => setPref('showHeatmap', v)} />
+      </Group>
+      <Group title="Neuer Trainingslog" footer="Jede Neuerung lässt sich einzeln ein- und ausschalten.">
+        {LOG_LOOK_OPTIONS.map((o) => (
+          <Toggle key={o.id} label={o.label} hint={o.hint} on={prefs[o.id]} onChange={(v) => setPref(o.id, v)} />
+        ))}
       </Group>
       <Group title="Karten im Log">
         {TRAINING_CARDS.map((c) => (

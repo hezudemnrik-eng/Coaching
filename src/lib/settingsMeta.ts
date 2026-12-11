@@ -1,4 +1,4 @@
-import type { HintKey, NutritionCard, Prefs, TabKey, TrackingCard, TrackingValue, TrainingCard } from './prefs'
+import type { HintKey, LogLookKey, NutritionCard, Prefs, TabKey, TrackingCard, TrackingValue, TrainingCard } from './prefs'
 
 /** Beschriftungen für Listen-Einstellungen - von der Einstellungsseite und den Reitern genutzt. */
 export const TAB_LABELS: Record<TabKey, string> = {
@@ -47,6 +47,15 @@ export const NUTRITION_CARDS: { id: NutritionCard; label: string; hint: string }
   { id: 'tetris', label: 'Was noch passt', hint: 'Vorschläge für die restlichen Makros' },
   { id: 'details', label: 'Details (Ist/Ziel/Differenz)', hint: 'Tabelle' },
   { id: 'verlauf', label: 'Verlauf', hint: 'Frühere Tage' },
+]
+
+export const LOG_LOOK_OPTIONS: { id: LogLookKey; label: string; hint: string }[] = [
+  { id: 'logMenu', label: '„⋯“-Menü je Übung', hint: 'Tauschen, Notiz, Entfernen, ± Schritt im Menü' },
+  { id: 'logDeviceChips', label: 'Geräte-Einstellungen als Chips', hint: '„Sitz 4 · Polster 2“ statt Eingabefelder' },
+  { id: 'logProgression', label: 'Steigerungs-Vorschlag', hint: 'Mehr Gewicht, wenn alle Wdh. geschafft' },
+  { id: 'logSummary', label: 'Zusammenfassung am Ende', hint: 'Dauer, Volumen, Rekorde, Technik' },
+  { id: 'logTechnique', label: 'Technik bewerten', hint: '1–5 je Übung' },
+  { id: 'logFocus', label: 'Fokus-Modus', hint: 'Eine Übung bildschirmfüllend' },
 ]
 
 export const TRAINING_CARDS: { id: TrainingCard; label: string; hint: string }[] = [
@@ -110,8 +119,8 @@ export const SECTIONS: { key: SectionKey; label: string; hint: string; prefs: (k
     key: 'training',
     label: 'Training',
     hint: 'Trainingstage, Pausen-Timer, RPE, Karten',
-    prefs: ['showRpe', 'showHeatmap', 'trainingHidden'],
-    search: ['trainingstage', 'pausentage', 'ruhetag', 'wochentage', 'pause', 'timer', 'rpe', 'heatmap', 'kraft', 'notizen', 'aufwärmen'],
+    prefs: ['showRpe', 'showHeatmap', 'trainingHidden', 'logMenu', 'logDeviceChips', 'logProgression', 'logSummary', 'logTechnique', 'logFocus'],
+    search: ['trainingstage', 'pausentage', 'ruhetag', 'wochentage', 'pause', 'timer', 'rpe', 'heatmap', 'kraft', 'notizen', 'aufwärmen', 'fokus', 'technik', 'steigerung', 'zusammenfassung', 'menü', 'geräte', 'neuer look'],
   },
   {
     key: 'einheiten',

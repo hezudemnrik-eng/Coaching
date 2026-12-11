@@ -151,6 +151,7 @@ describe('parseTraining', () => {
     }),
     '### Bankdrücken',
     '_Notiz: langsam ablassen_',
+    '_Technik: 4/5_',
     '- [x] Satz 1 · 8 Wdh. · 100 kg · RPE 8',
     '- [ ] Satz 2 · 6 Wdh. · 105 kg',
     '',
@@ -176,6 +177,7 @@ describe('parseTraining', () => {
     expect(day.exercises[0]).toEqual({
       name: 'Bankdrücken',
       notes: 'langsam ablassen',
+      technique: 4,
       sets: [
         { setNumber: 1, reps: 8, weightKg: 100, rpe: 8, done: true },
         { setNumber: 2, reps: 6, weightKg: 105, done: false },

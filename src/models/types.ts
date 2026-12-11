@@ -234,6 +234,7 @@ export interface WorkoutLogExercise {
   exerciseId: string
   order: number
   notes?: string
+  technique?: number // eigene Technik-Bewertung 1-5 für diese Einheit
 }
 
 export interface WorkoutSet {

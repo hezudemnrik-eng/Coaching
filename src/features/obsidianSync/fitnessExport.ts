@@ -112,6 +112,7 @@ async function buildTraining(date: string): Promise<string | null> {
     const sets = await db.workoutSets.where('workoutLogExerciseId').equals(ex.id).sortBy('setNumber')
     exerciseLines.push(`### ${def?.name ?? 'Unbekannte Übung'}`)
     if (ex.notes) exerciseLines.push(`_Notiz: ${ex.notes.replace(/\r?\n/g, ' ')}_`)
+    if (ex.technique !== undefined) exerciseLines.push(`_Technik: ${ex.technique}/5_`)
     if (sets.length === 0) {
       exerciseLines.push('_Keine Sätze erfasst._')
     } else {

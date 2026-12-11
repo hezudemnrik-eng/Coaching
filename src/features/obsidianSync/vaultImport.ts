@@ -168,6 +168,7 @@ export async function importTraining(date: string, content: string): Promise<Imp
             exerciseId: exercise.id,
             order: order++,
             notes: parsedExercise.notes,
+            technique: parsedExercise.technique,
           })
           for (const set of parsedExercise.sets) {
             await db.workoutSets.add({

@@ -38,6 +38,15 @@ export interface Prefs {
   /** Muskel-Heatmap im Log und im Plan - standardmäßig aus, das Wochenvolumen im Plan ersetzt sie. */
   showHeatmap: boolean
   trainingHidden: TrainingCard[]
+  /** Neuer Trainingslog - jede Neuerung einzeln schaltbar, standardmäßig aus. */
+  logMenu: boolean // „⋯“-Menü je Übung statt Knopfzeile
+  logDeviceChips: boolean // Geräte-Einstellungen als Chips statt Eingabefelder
+  logProgression: boolean // Steigerungs-Vorschlag
+  logSummary: boolean // Zusammenfassung nach „Training beenden“
+  logTechnique: boolean // eigene Technik-Bewertung je Übung
+  logFocus: boolean // Fokus-Modus
+  /** Der einmalige Hinweis auf den neuen Trainingslog wurde beantwortet. */
+  logLookPromptSeen: boolean
   weightUnit: 'kg' | 'lbs'
   lengthUnit: 'cm' | 'in'
   volumeUnit: 'ml' | 'oz'
@@ -83,6 +92,13 @@ export const DEFAULT_PREFS: Prefs = {
   showRpe: true,
   showHeatmap: false,
   trainingHidden: [],
+  logMenu: false,
+  logDeviceChips: false,
+  logProgression: false,
+  logSummary: false,
+  logTechnique: false,
+  logFocus: false,
+  logLookPromptSeen: false,
   weightUnit: 'kg',
   lengthUnit: 'cm',
   volumeUnit: 'ml',
@@ -193,4 +209,12 @@ export function sortByOrder<T extends { id: string }>(items: readonly T[], order
   const pos = new Map(order.map((id, i) => [id, i]))
   const rank = (item: T) => pos.get(item.id) ?? 1000 + items.indexOf(item)
   return [...items].sort((a, b) => rank(a) - rank(b))
+}
+
+/** Die einzeln schaltbaren Neuerungen des Trainingslogs (Einstellungen → Training). */
+export const LOG_LOOK_KEYS = ['logMenu', 'logDeviceChips', 'logProgression', 'logSummary', 'logTechnique', 'logFocus'] as const
+export type LogLookKey = (typeof LOG_LOOK_KEYS)[number]
+
+export function setLogLook(on: boolean): void {
+  setPrefs({ ...Object.fromEntries(LOG_LOOK_KEYS.map((k) => [k, on])), logLookPromptSeen: true } as Partial<Prefs>)
 }

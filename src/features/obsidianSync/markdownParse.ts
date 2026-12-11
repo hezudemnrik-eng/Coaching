@@ -427,6 +427,7 @@ export interface ParsedSet {
 export interface ParsedExercise {
   name: string
   notes?: string
+  technique?: number
   sets: ParsedSet[]
 }
 
@@ -479,6 +480,11 @@ export function parseTraining(content: string): ParsedTrainingDay {
     const note = line.match(/^\s*_Notiz:\s*(.+?)_\s*$/)
     if (note) {
       current.notes = note[1].trim()
+      continue
+    }
+    const technique = line.match(/^\s*_Technik:\s*([1-5])\s*\/\s*5_\s*$/)
+    if (technique) {
+      current.technique = Number(technique[1])
       continue
     }
 

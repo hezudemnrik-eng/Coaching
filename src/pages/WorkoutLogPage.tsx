@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { DndContext, closestCenter, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { useOutletContext, useSearchParams } from 'react-router-dom'
-import { ArrowLeftRight, Check, CircleCheck, ChevronDown, ChevronRight, Dumbbell, Minus, Plus, Trash2, X } from 'lucide-react'
+import { ArrowLeftRight, Check, CircleCheck, ChevronDown, ChevronRight, Dumbbell, Ellipsis, Maximize2, Minus, Plus, Trash2, TrendingUp, X } from 'lucide-react'
 import { smartWeightStep, WEIGHT_STEPS } from '../lib/weightStep'
 import { usePrefs, type TrainingCard } from '../lib/prefs'
 import { useUnits } from '../lib/units'
@@ -18,7 +18,7 @@ import { useDragSensors, verticalOnly } from '../lib/dragSensors'
 import ExercisePickerSheet from '../components/ExercisePickerSheet'
 import RestTimer from '../components/RestTimer'
 import { autoStartRestTimer } from '../lib/restTimer'
-import { celebrateOnce, haptic } from '../lib/feedback'
+import { haptic } from '../lib/feedback'
 import StrengthChart from '../components/StrengthChart'
 import MuscleHeatmap from '../components/MuscleHeatmap'
 import { useMuscleRecords } from '../lib/useMuscleRecords'
@@ -34,6 +34,13 @@ import { plannedUnitFor } from '../lib/schedule'
 import { triggerAutoSync } from '../features/obsidianSync/autoSync'
 import PlanUpdateSheet from '../components/PlanUpdateSheet'
 import { diffPlan, type PlanChange } from '../lib/planSync'
+import ExerciseOptionsSheet from '../components/ExerciseOptionsSheet'
+import { trackedDeviceFields } from '../lib/logLook'
+import TechniqueRating from '../components/TechniqueRating'
+import WorkoutSummarySheet from '../components/WorkoutSummarySheet'
+import FocusMode from '../components/FocusMode'
+import { suggestProgression } from '../lib/progression'
+import { bestOf, summarizeWorkout, volumeOf, type PriorBest, type WorkoutSummary } from '../lib/workoutSummary'
 
 type Ctx = { athlete: Athlete }
 
@@ -140,12 +147,6 @@ export default function WorkoutLogPage() {
   const setsTotal = daySets?.length ?? 0
   const setsDone = (daySets ?? []).filter((s) => s.done).length
 
-  // Alle Sätze des Tages abgehakt: einmal Konfetti je Trainingseinheit.
-  useEffect(() => {
-    if (currentLog && setsTotal > 0 && setsDone === setsTotal && selectedDate === todayIso()) {
-      celebrateOnce(`training-${currentLog.id}`)
-    }
-  }, [currentLog, setsTotal, setsDone, selectedDate])
 
   /** Satz abgehakt: kurz vibrieren und - außer nach dem letzten Satz - die Pause starten. */
   function handleSetCompleted(restSeconds?: number) {
@@ -237,22 +238,71 @@ export default function WorkoutLogPage() {
 
   // Nach dem Beenden: Abweichungen vom Trainingstag, die in den Plan übernommen werden können.
   const [planUpdate, setPlanUpdate] = useState<{ planId: string; changes: PlanChange[] } | null>(null)
+  // Rückblick nach dem Beenden (Einstellung „Zusammenfassung am Ende“); die Plan-Frage folgt danach.
+  const [summary, setSummary] = useState<WorkoutSummary | null>(null)
+  const pendingPlanUpdate = useRef<{ planId: string; changes: PlanChange[] } | null>(null)
+  const [focusOpen, setFocusOpen] = useState(false)
 
   async function completeWorkout() {
     if (!currentLog) return
-    await db.workoutLogs.update(currentLog.id, { completedAt: new Date().toISOString() })
+    const completedAt = new Date().toISOString()
+    await db.workoutLogs.update(currentLog.id, { completedAt })
     triggerAutoSync()
-    // Nur fragen, wenn der Trainingstag noch existiert und sich wirklich etwas geändert hat.
-    const planId = currentLog.trainingPlanId
-    if (!planId || !planMap.has(planId)) return
-    const planRows = await db.trainingPlanExercises.where('planId').equals(planId).toArray()
     const logRows = await db.workoutLogExercises.where('workoutLogId').equals(currentLog.id).toArray()
     const sets = logRows.length ? await db.workoutSets.where('workoutLogExerciseId').anyOf(logRows.map((r) => r.id)).toArray() : []
-    const changes = diffPlan(
-      planRows,
-      logRows.map((r) => ({ rowId: r.id, exerciseId: r.exerciseId, order: r.order ?? 0, sets: sets.filter((x) => x.workoutLogExerciseId === r.id) })),
+    const setsOf = (rowId: string) => sets.filter((x) => x.workoutLogExerciseId === rowId)
+
+    // Nur fragen, wenn der Trainingstag noch existiert und sich wirklich etwas geändert hat.
+    let update: { planId: string; changes: PlanChange[] } | null = null
+    const planId = currentLog.trainingPlanId
+    if (planId && planMap.has(planId)) {
+      const planRows = await db.trainingPlanExercises.where('planId').equals(planId).toArray()
+      const changes = diffPlan(
+        planRows,
+        logRows.map((r) => ({ rowId: r.id, exerciseId: r.exerciseId, order: r.order ?? 0, sets: setsOf(r.id) })),
+      )
+      if (changes.length) update = { planId, changes }
+    }
+
+    if (!prefs.logSummary) {
+      if (update) setPlanUpdate(update)
+      return
+    }
+    // Bestwerte und Volumen der früheren Einheiten - das Volumen vom letzten Mal desselben
+    // Trainingstags, ohne Plan von der letzten Einheit überhaupt.
+    const earlier = (logs ?? []).filter((l) => l.date < currentLog.date && l.id !== currentLog.id)
+    const earlierRows = earlier.length ? await db.workoutLogExercises.where('workoutLogId').anyOf(earlier.map((l) => l.id)).toArray() : []
+    const earlierSets = earlierRows.length ? await db.workoutSets.where('workoutLogExerciseId').anyOf(earlierRows.map((r) => r.id)).toArray() : []
+    const priorBest = new Map<string, PriorBest>()
+    for (const exerciseId of new Set(logRows.map((r) => r.exerciseId))) {
+      const rowIds = new Set(earlierRows.filter((r) => r.exerciseId === exerciseId).map((r) => r.id))
+      const best = bestOf(earlierSets.filter((x) => rowIds.has(x.workoutLogExerciseId)))
+      if (best) priorBest.set(exerciseId, best)
+    }
+    const previous = earlier.find((l) => (planId ? l.trainingPlanId === planId : true))
+    let previousVolumeKg: number | undefined
+    if (previous) {
+      const rowIds = new Set(earlierRows.filter((r) => r.workoutLogId === previous.id).map((r) => r.id))
+      previousVolumeKg = volumeOf(earlierSets.filter((x) => rowIds.has(x.workoutLogExerciseId))) || undefined
+    }
+    pendingPlanUpdate.current = update
+    setSummary(
+      summarizeWorkout({
+        exercises: [...logRows]
+          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+          .map((r) => ({ exerciseId: r.exerciseId, name: exerciseMap.get(r.exerciseId)?.name ?? 'Übung', sets: setsOf(r.id), technique: r.technique })),
+        priorBest,
+        previousVolumeKg,
+        startedAt: currentLog.startedAt,
+        completedAt,
+      }),
     )
-    if (changes.length) setPlanUpdate({ planId, changes })
+  }
+
+  function closeSummary() {
+    setSummary(null)
+    if (pendingPlanUpdate.current) setPlanUpdate(pendingPlanUpdate.current)
+    pendingPlanUpdate.current = null
   }
 
   async function applyPlanChanges(planId: string, selected: PlanChange[]) {
@@ -327,6 +377,15 @@ export default function WorkoutLogPage() {
           <div className="flex flex-wrap items-center gap-2">
             <WorkoutTimer startedAt={currentLog.startedAt} completedAt={currentLog.completedAt} />
             {showCard('timer') && <RestTimer />}
+            {prefs.logFocus && !currentLog.completedAt && sortedRows.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setFocusOpen(true)}
+                className="ml-auto flex items-center gap-1.5 rounded-full bg-accent/15 px-3 py-1.5 text-xs font-semibold text-accent transition active:scale-95"
+              >
+                <Maximize2 size={13} /> Fokus
+              </button>
+            )}
           </div>
         )}
       </LogDayHeader>
@@ -382,6 +441,7 @@ export default function WorkoutLogPage() {
                       exerciseId={row.exerciseId}
                       exercise={exerciseMap.get(row.exerciseId)}
                       planExercise={planExerciseByExerciseId.get(row.exerciseId)}
+                      technique={row.technique}
                       athleteId={athlete.id}
                       date={selectedDate}
                       onSetCompleted={handleSetCompleted}
@@ -427,6 +487,24 @@ export default function WorkoutLogPage() {
           )}
         </Card>
       </div>
+
+      <WorkoutSummarySheet
+        summary={summary}
+        nextLabel={pendingPlanUpdate.current ? 'Weiter' : 'Fertig'}
+        onClose={closeSummary}
+      />
+
+      <FocusMode
+        open={focusOpen}
+        rows={sortedRows}
+        athleteId={athlete.id}
+        date={selectedDate}
+        exerciseMap={exerciseMap}
+        planExerciseByExerciseId={planExerciseByExerciseId}
+        showTechnique={prefs.logTechnique}
+        onSetCompleted={handleSetCompleted}
+        onClose={() => setFocusOpen(false)}
+      />
 
       <PlanUpdateSheet
         open={planUpdate !== null}
@@ -492,6 +570,7 @@ function WorkoutExerciseRow({
   exerciseId,
   exercise,
   planExercise,
+  technique,
   athleteId,
   date,
   onSwap,
@@ -504,6 +583,7 @@ function WorkoutExerciseRow({
   exerciseId: string
   exercise?: Exercise
   planExercise?: TrainingPlanExercise
+  technique?: number
   athleteId: string
   date: string
   onSwap: () => void
@@ -541,6 +621,22 @@ function WorkoutExerciseRow({
 
   const [expanded, setExpanded] = useState(true)
   const [notesOpen, setNotesOpen] = useState(!!exercise?.notes)
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const devices = trackedDeviceFields(exercise)
+
+  // Steigerungs-Vorschlag (Einstellung): nur solange noch offene Arbeitssätze darunter liegen.
+  const progression =
+    prefs.logProgression && planExercise
+      ? suggestProgression({ planReps: planExercise.reps, plannedSets: planExercise.sets, lastSets: lastPerformance?.sets, stepKg: weightStep.step })
+      : undefined
+  const belowSuggestion = progression ? sets.filter((s) => !s.done && !s.warmup && (s.weightKg ?? 0) < progression.weightKg) : []
+  async function applyProgression() {
+    if (!progression) return
+    haptic('success')
+    await db.transaction('rw', db.workoutSets, async () => {
+      for (const s of belowSuggestion) await db.workoutSets.update(s.id, { weightKg: progression.weightKg })
+    })
+  }
 
   const doneCount = sets.filter((s) => s.done).length
   const allDone = sets.length > 0 && doneCount === sets.length
@@ -596,12 +692,22 @@ function WorkoutExerciseRow({
           </span>
           <ChevronDown size={16} className={`shrink-0 text-muted transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`} />
         </button>
+        {prefs.logMenu && (
+          <button
+            type="button"
+            onClick={() => setOptionsOpen(true)}
+            aria-label={`Optionen für ${exerciseName ?? 'Übung'}`}
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-surface-2 text-muted transition active:scale-90"
+          >
+            <Ellipsis size={16} />
+          </button>
+        )}
       </div>
 
       {expanded && (
         <>
 
-          {(planExercise || lastPerformance) && (
+          {(planExercise || lastPerformance || (prefs.logDeviceChips && devices.length > 0)) && (
             <div className="flex flex-wrap gap-1.5 text-[11px]">
               {planExercise && (
                 <span className="rounded-full bg-surface-2 px-2 py-1 text-muted">
@@ -614,12 +720,36 @@ function WorkoutExerciseRow({
                   Vorher = {new Date(`${lastPerformance.date}T00:00:00`).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' })}
                 </span>
               )}
+              {prefs.logDeviceChips &&
+                devices.map((f) => (
+                  <button
+                    key={f.key}
+                    type="button"
+                    onClick={() => setOptionsOpen(true)}
+                    className="rounded-full border border-border bg-surface-2 px-2 py-1 text-fg transition active:scale-95"
+                  >
+                    {f.label} {exercise?.[f.key] !== undefined ? exercise[f.key]!.toLocaleString('de-DE') : '–'}
+                  </button>
+                ))}
+            </div>
+          )}
+
+          {progression && belowSuggestion.length > 0 && (
+            <div className="flex items-center gap-2 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2">
+              <TrendingUp size={16} className="shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 text-xs text-fg">
+                Letztes Mal {progression.achieved} @ {units.format(progression.fromKg, 'weight')} geschafft – heute{' '}
+                <span className="font-semibold">{units.format(progression.weightKg, 'weight')}</span>?
+              </span>
+              <button type="button" onClick={() => void applyProgression()} className="shrink-0 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-accent-fg active:scale-95">
+                Übernehmen
+              </button>
             </div>
           )}
 
           {/* Geräte-Einstellungen hängen an der Übung selbst, nicht an der einzelnen Einheit -
               eine Änderung hier gilt für jede künftige (und bereits erfasste) Einheit dieser Übung. */}
-          {(exercise?.trackSeat || exercise?.trackPad || exercise?.trackCableHeight || exercise?.trackBackrest) && (
+          {!prefs.logDeviceChips && (exercise?.trackSeat || exercise?.trackPad || exercise?.trackCableHeight || exercise?.trackBackrest) && (
             <div className="grid grid-cols-2 gap-2">
               {exercise.trackSeat && (
                 <Field label="Sitz">
@@ -748,7 +878,7 @@ function WorkoutExerciseRow({
                   </div>
                 )
               })}
-              {!simple && (
+              {!simple && !prefs.logMenu && (
               <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
               <span>Lange drücken = Aufwärmsatz (W)</span>
               <label className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
@@ -778,7 +908,17 @@ function WorkoutExerciseRow({
             + Satz hinzufügen
           </Button>
 
-          {notesOpen && (
+          {prefs.logTechnique && (doneCount > 0 || technique !== undefined) && (
+            <TechniqueRating value={technique} previous={lastPerformance?.technique} onChange={(n) => db.workoutLogExercises.update(rowId, { technique: n })} />
+          )}
+
+          {prefs.logMenu && exercise?.notes && (
+            <button type="button" onClick={() => setOptionsOpen(true)} className="rounded-lg bg-surface-2 px-3 py-2 text-left text-xs text-muted">
+              {exercise.notes}
+            </button>
+          )}
+
+          {!prefs.logMenu && notesOpen && (
             <Input
               value={exercise?.notes ?? ''}
               onChange={(e) => db.exercises.update(exerciseId, { notes: e.target.value })}
@@ -787,6 +927,7 @@ function WorkoutExerciseRow({
             />
           )}
 
+          {!prefs.logMenu && (
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="flex gap-1">
               <Button variant="ghost" onClick={onSwap}>
@@ -802,8 +943,19 @@ function WorkoutExerciseRow({
               <Trash2 size={15} />
             </Button>
           </div>
+          )}
         </>
       )}
+      <ExerciseOptionsSheet
+        open={optionsOpen}
+        exerciseId={exerciseId}
+        exercise={exercise}
+        showStep={!simple}
+        stepLabel={weightStep.source === 'eigen' ? 'Automatisch' : `Auto (${weightStep.step.toLocaleString('de-DE')} kg${weightStep.source === 'gelernt' ? ', gelernt' : ''})`}
+        onSwap={onSwap}
+        onDelete={onDelete}
+        onClose={() => setOptionsOpen(false)}
+      />
     </div>
   )
 }
