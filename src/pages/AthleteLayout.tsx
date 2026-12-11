@@ -12,6 +12,7 @@ import { sortAthletes, todayIso } from '../db/queries'
 import { ageFromBirthDate } from '../lib/startPlan'
 import { applyAccentColor, getStoredOverviewAccent } from '../lib/accentColor'
 import FloatingRestTimer from '../components/FloatingRestTimer'
+import LogLookPrompt from '../components/LogLookPrompt'
 import QuickAddButton from '../components/QuickAddButton'
 import { PageSkeleton, Skeleton } from '../components/ui'
 import { useDetailLevel } from '../lib/detailLevel'
@@ -356,6 +357,7 @@ export default function AthleteLayout() {
       </nav>
 
       <FloatingRestTimer />
+      <LogLookPrompt />
     </div>
   )
 }

@@ -1,0 +1,250 @@
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { db } from '../db/db'
+import { getLastExercisePerformance } from '../db/queries'
+import { haptic } from '../lib/feedback'
+import { usePrefs } from '../lib/prefs'
+import { useUnits } from '../lib/units'
+import { smartWeightStep } from '../lib/weightStep'
+import type { Exercise, TrainingPlanExercise, WorkoutSet } from '../models/types'
+import RestTimer from './RestTimer'
+import TechniqueRating from './TechniqueRating'
+import { Button, Stepper } from './ui'
+import { trackedDeviceFields } from '../lib/logLook'
+
+/**
+ * Fokus-Modus: eine Übung bildschirmfüllend, der nächste offene Satz mit großen Knöpfen.
+ * Wischen oder Pfeile wechseln die Übung; nach dem letzten Satz einer Übung geht es von selbst
+ * zur nächsten offenen weiter.
+ */
+export default function FocusMode({
+  open,
+  rows,
+  athleteId,
+  date,
+  exerciseMap,
+  planExerciseByExerciseId,
+  showTechnique,
+  onSetCompleted,
+  onClose,
+}: {
+  open: boolean
+  rows: { id: string; exerciseId: string; technique?: number }[]
+  athleteId: string
+  date: string
+  exerciseMap: Map<string, Exercise>
+  planExerciseByExerciseId: Map<string, TrainingPlanExercise>
+  showTechnique: boolean
+  onSetCompleted: (restSeconds?: number) => void
+  onClose: () => void
+}) {
+  const allSets = useLiveQuery(
+    () => (rows.length ? db.workoutSets.where('workoutLogExerciseId').anyOf(rows.map((r) => r.id)).toArray() : []),
+    [rows.map((r) => r.id).join(',')],
+  )
+  const setsOf = (rowId: string): WorkoutSet[] => (allSets ?? []).filter((s) => s.workoutLogExerciseId === rowId).sort((a, b) => a.setNumber - b.setNumber)
+
+  const [index, setIndex] = useState(0)
+  const [pickedSetId, setPickedSetId] = useState<string | null>(null)
+  const initialized = useRef(false)
+
+  // Beim Öffnen bei der ersten Übung mit offenen Sätzen beginnen.
+  useEffect(() => {
+    if (!open) {
+      initialized.current = false
+      return
+    }
+    if (initialized.current || !allSets) return
+    initialized.current = true
+    const first = rows.findIndex((r) => setsOf(r.id).some((s) => !s.done))
+    setIndex(first === -1 ? 0 : first)
+    setPickedSetId(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, allSets])
+
+  const row = rows[Math.min(index, rows.length - 1)]
+  const exercise = row ? exerciseMap.get(row.exerciseId) : undefined
+  const planExercise = row ? planExerciseByExerciseId.get(row.exerciseId) : undefined
+  const sets = row ? setsOf(row.id) : []
+  const current = sets.find((s) => s.id === pickedSetId) ?? sets.find((s) => !s.done)
+  const last = useLiveQuery(
+    () => (row ? getLastExercisePerformance(athleteId, row.exerciseId, date) : undefined),
+    [athleteId, row?.exerciseId, date],
+  )
+  const before = current ? last?.sets[sets.indexOf(current)] : undefined
+
+  const prefs = usePrefs()
+  const units = useUnits()
+  const step = smartWeightStep(exercise?.name ?? '', [], exercise?.weightStepKg).step
+  const displayStep = prefs.weightUnit === 'lbs' ? Math.max(2.5, Math.round((step * 2.20462) / 2.5) * 2.5) : step
+
+  const touchX = useRef<number | null>(null)
+  function go(dir: 1 | -1) {
+    setIndex((i) => Math.max(0, Math.min(rows.length - 1, i + dir)))
+    setPickedSetId(null)
+    haptic('tap')
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+      if (e.key === 'ArrowRight') go(1)
+      if (e.key === 'ArrowLeft') go(-1)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, onClose, rows.length])
+
+  async function complete() {
+    if (!current) return
+    await db.workoutSets.update(current.id, { done: true })
+    onSetCompleted(planExercise?.restSeconds ? (current.warmup ? 60 : planExercise.restSeconds) : undefined)
+    setPickedSetId(null)
+    const stillOpen = sets.filter((s) => !s.done && s.id !== current.id)
+    if (stillOpen.length === 0) {
+      // Übung fertig: zur nächsten mit offenen Sätzen (erst dahinter, dann davor suchen).
+      const order = [...rows.slice(index + 1), ...rows.slice(0, index)]
+      const next = order.find((r) => setsOf(r.id).some((s) => !s.done))
+      if (next) window.setTimeout(() => setIndex(rows.indexOf(next)), 450)
+    }
+  }
+
+  if (!open || !row) return null
+  const allDone = (allSets ?? []).length > 0 && (allSets ?? []).every((s) => s.done)
+  const devices = trackedDeviceFields(exercise).filter((f) => exercise?.[f.key] !== undefined)
+
+  return createPortal(
+    <div
+      className="anim-page fixed inset-0 z-50 flex flex-col bg-bg"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Fokus-Modus"
+      onTouchStart={(e) => (touchX.current = e.touches[0].clientX)}
+      onTouchEnd={(e) => {
+        if (touchX.current === null) return
+        const dx = e.changedTouches[0].clientX - touchX.current
+        touchX.current = null
+        if (Math.abs(dx) > 70) go(dx < 0 ? 1 : -1)
+      }}
+    >
+      <div className="flex items-center justify-between gap-2 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2">
+        <span className="text-xs font-medium text-muted">
+          Übung {index + 1} / {rows.length}
+        </span>
+        <RestTimer />
+        <button type="button" onClick={onClose} aria-label="Fokus-Modus schließen" className="grid h-9 w-9 place-items-center rounded-full bg-surface-2 text-muted active:scale-90">
+          <X size={18} />
+        </button>
+      </div>
+
+      <div className="mx-auto flex w-full max-w-md flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
+        <div className="flex items-center gap-3">
+          {exercise?.imageDataUrl && <img src={exercise.imageDataUrl} alt="" className="h-14 w-14 shrink-0 rounded-xl object-cover" />}
+          <div className="min-w-0">
+            <h2 className="text-2xl font-bold leading-tight text-fg">{exercise?.name ?? 'Übung'}</h2>
+            <p className="text-xs text-muted">
+              {[
+                planExercise ? `Plan ${planExercise.sets}×${planExercise.reps}` : undefined,
+                ...devices.map((f) => `${f.label} ${exercise![f.key]!.toLocaleString('de-DE')}`),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          </div>
+        </div>
+        {exercise?.notes && <p className="rounded-xl bg-surface-2 px-3 py-2 text-xs text-muted">{exercise.notes}</p>}
+
+        {/* Satz-Punkte: Antippen wählt einen anderen Satz zum Bearbeiten. */}
+        <div className="flex flex-wrap gap-2">
+          {sets.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setPickedSetId(s.id)}
+              aria-label={`${s.warmup ? 'Aufwärmsatz' : 'Satz'} ${s.setNumber}`}
+              className={`grid h-9 w-9 place-items-center rounded-full border text-xs font-semibold tabular-nums transition ${
+                s.done ? 'border-accent bg-accent text-accent-fg' : s.warmup ? 'border-dashed border-accent text-accent' : 'border-border text-muted'
+              } ${current?.id === s.id ? 'ring-2 ring-accent ring-offset-2 ring-offset-bg' : ''}`}
+            >
+              {s.done ? <Check size={15} strokeWidth={3} /> : s.warmup ? 'W' : s.setNumber}
+            </button>
+          ))}
+        </div>
+
+        {current ? (
+          <div className="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-4">
+            <div className="flex items-baseline justify-between">
+              <span className="text-lg font-semibold text-fg">{current.warmup ? 'Aufwärmsatz' : `Satz ${current.setNumber}`}</span>
+              {before && (
+                <span className="text-xs text-muted">
+                  Letztes Mal: {before.reps ?? '–'} × {before.weightKg !== undefined ? units.format(before.weightKg, 'weight') : '–'}
+                </span>
+              )}
+            </div>
+            <label className="flex flex-col gap-1">
+              <span className="text-xs text-muted">Wiederholungen</span>
+              <Stepper
+                value={current.reps}
+                step={1}
+                decimals={0}
+                label="Wiederholungen"
+                inputClassName="text-3xl! font-bold h-14"
+                onChange={(n) => db.workoutSets.update(current.id, { reps: n === undefined ? undefined : Math.round(n) })}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-xs text-muted">Gewicht ({units.label('weight')})</span>
+              <Stepper
+                value={units.show(current.weightKg, 'weight', 1)}
+                step={displayStep}
+                label="Gewicht"
+                inputClassName="text-3xl! font-bold h-14"
+                onChange={(n) => db.workoutSets.update(current.id, { weightKg: units.parse(n, 'weight') })}
+              />
+            </label>
+            {current.done ? (
+              <Button onClick={() => void db.workoutSets.update(current.id, { done: false })}>Wieder öffnen</Button>
+            ) : (
+              <Button variant="primary" className="py-4 text-base" onClick={() => void complete()}>
+                <Check size={18} className="mr-1 inline" strokeWidth={3} /> Satz erledigt
+              </Button>
+            )}
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-ok/50 bg-surface p-4 text-center text-sm text-ok">
+            {allDone ? 'Alle Sätze erledigt 🎉' : 'Diese Übung ist fertig.'}
+          </div>
+        )}
+
+        {showTechnique && (sets.some((s) => s.done) || row.technique !== undefined) && (
+          <TechniqueRating
+            size="lg"
+            value={row.technique}
+            previous={last?.technique}
+            onChange={(n) => db.workoutLogExercises.update(row.id, { technique: n })}
+          />
+        )}
+      </div>
+
+      <div className="mx-auto grid w-full max-w-md grid-cols-2 gap-2 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <Button onClick={() => go(-1)} disabled={index === 0}>
+          <ChevronLeft size={16} className="mr-1 inline" /> Zurück
+        </Button>
+        {allDone ? (
+          <Button variant="primary" onClick={onClose}>
+            Fertig
+          </Button>
+        ) : (
+          <Button onClick={() => go(1)} disabled={index >= rows.length - 1}>
+            Weiter <ChevronRight size={16} className="ml-1 inline" />
+          </Button>
+        )}
+      </div>
+    </div>,
+    document.body,
+  )
+}

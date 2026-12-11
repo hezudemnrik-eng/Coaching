@@ -28,7 +28,7 @@ export type PlanChange =
   | { kind: 'order'; key: string; orderedExerciseIds: string[] }
 
 /** Sätze, die tatsächlich etwas aussagen: abgehakt - oder, falls nichts abgehakt ist, alle mit Werten. */
-function relevantSets(sets: WorkoutSet[]): WorkoutSet[] {
+export function relevantSets(sets: WorkoutSet[]): WorkoutSet[] {
   const done = sets.filter((s) => s.done)
   if (done.length) return done
   return sets.filter((s) => s.reps !== undefined || s.weightKg !== undefined)
