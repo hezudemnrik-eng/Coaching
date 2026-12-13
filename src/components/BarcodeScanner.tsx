@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { scannerErrorText, startBarcodeScanner, type ScannerError } from '../lib/barcodeScanner'
+import { cameraGrantedBefore, isAppleMobile, scannerErrorText, startBarcodeScanner, type ScannerError } from '../lib/barcodeScanner'
 import { normalizeBarcode } from '../lib/openFoodFacts'
 import { Button, Input } from './ui'
 
@@ -13,6 +13,7 @@ export default function BarcodeScanner({ onCode }: { onCode: (code: string) => v
   const [error, setError] = useState<ScannerError | null>(null)
   const [starting, setStarting] = useState(true)
   const [manual, setManual] = useState('')
+  const [helpOpen, setHelpOpen] = useState(false)
   const onCodeRef = useRef(onCode)
   useEffect(() => {
     onCodeRef.current = onCode
@@ -79,6 +80,46 @@ export default function BarcodeScanner({ onCode }: { onCode: (code: string) => v
           Suchen
         </Button>
       </form>
+
+      {/* Die Abfrage selbst kommt vom Browser bzw. iOS - die App kann sie nicht speichern, nur
+          erklären, wo man die Kamera dauerhaft erlaubt. Auf dem iPhone immer, sonst nur, wenn
+          der Zugriff verweigert wurde. */}
+      {(error === 'denied' || (isAppleMobile() && cameraGrantedBefore())) && (
+        <div className="flex flex-col gap-1.5 text-xs text-muted">
+          <button type="button" onClick={() => setHelpOpen((v) => !v)} aria-expanded={helpOpen} className="self-start text-accent">
+            {error === 'denied' ? 'So erlaubst du die Kamera' : 'Fragt jedes Mal nach der Kamera?'}
+          </button>
+          {helpOpen && <CameraHelp />}
+        </div>
+      )}
     </div>
+  )
+}
+
+function CameraHelp() {
+  return isAppleMobile() ? (
+    <ol className="flex list-decimal flex-col gap-1 rounded-xl bg-surface-2 py-2 pr-3 pl-7">
+      <li>
+        iPhone-<b className="text-fg">Einstellungen</b> öffnen → <b className="text-fg">Apps</b> → <b className="text-fg">Safari</b> (bei älterem iOS direkt
+        „Safari“).
+      </li>
+      <li>
+        Unter „Einstellungen für Websites“ <b className="text-fg">Kamera</b> auf <b className="text-fg">Erlauben</b> stellen.
+      </li>
+      <li>App einmal ganz schließen und neu öffnen.</li>
+      <li className="list-none -ml-4 pt-1">
+        Die App selbst merkt sich die Freigabe, solange sie geöffnet ist – du wirst dann nicht bei jedem Scan neu gefragt.
+      </li>
+    </ol>
+  ) : (
+    <ol className="flex list-decimal flex-col gap-1 rounded-xl bg-surface-2 py-2 pr-3 pl-7">
+      <li>
+        Bei der Abfrage <b className="text-fg">„Während der Nutzung der App“</b> bzw. <b className="text-fg">„Zulassen“</b> wählen – nicht „Nur dieses Mal“.
+      </li>
+      <li>
+        Schon abgelehnt? Im Browser auf das Symbol links neben der Adresse tippen → <b className="text-fg">Berechtigungen</b> → <b className="text-fg">Kamera</b> →
+        Zulassen. Als installierte App: App-Symbol lange drücken → App-Info → Berechtigungen → Kamera.
+      </li>
+    </ol>
   )
 }
