@@ -31,6 +31,73 @@ const CAMERA: MediaStreamConstraints = {
   video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
 }
 
+/*
+ * Freigegebene Kamera weiterverwenden: Jeder neue `getUserMedia`-Aufruf kann - vor allem in der
+ * Home-Bildschirm-App auf dem iPhone - erneut nach der Erlaubnis fragen. Deshalb bleibt der Stream
+ * nach dem Scannen erhalten, nur seine Spuren werden abgeschaltet (Kamera und Anzeige gehen aus).
+ * Beim nächsten Scan werden sie wieder eingeschaltet - ohne neue Abfrage. Erst nach längerer
+ * Pause oder beim Schließen der App wird die Kamera ganz freigegeben.
+ */
+const IDLE_RELEASE_MS = 10 * 60 * 1000
+let cached: MediaStream | null = null
+let releaseTimer: number | undefined
+
+function isLive(stream: MediaStream | null): stream is MediaStream {
+  return !!stream && stream.getVideoTracks().some((t) => t.readyState === 'live')
+}
+
+function releaseCameraNow(): void {
+  window.clearTimeout(releaseTimer)
+  cached?.getTracks().forEach((t) => t.stop())
+  cached = null
+}
+
+let pagehideHooked = false
+async function acquireCamera(): Promise<MediaStream> {
+  window.clearTimeout(releaseTimer)
+  if (!pagehideHooked) {
+    pagehideHooked = true
+    window.addEventListener('pagehide', releaseCameraNow)
+  }
+  if (isLive(cached)) {
+    cached.getTracks().forEach((t) => (t.enabled = true))
+    return cached
+  }
+  releaseCameraNow()
+  cached = await navigator.mediaDevices.getUserMedia(CAMERA)
+  try {
+    localStorage.setItem(GRANTED_KEY, '1')
+  } catch {
+    // Ohne Speicher nur kein Hinweis-Gedächtnis.
+  }
+  return cached
+}
+
+/** Kamera „parken“: Spuren aus, Stream bleibt für den nächsten Scan erhalten. */
+function parkCamera(video: HTMLVideoElement): void {
+  video.pause()
+  video.srcObject = null
+  cached?.getTracks().forEach((t) => (t.enabled = false))
+  window.clearTimeout(releaseTimer)
+  releaseTimer = window.setTimeout(releaseCameraNow, IDLE_RELEASE_MS)
+}
+
+const GRANTED_KEY = 'coach.camera.granted'
+
+/** Wurde die Kamera auf diesem Gerät schon einmal erlaubt? */
+export function cameraGrantedBefore(): boolean {
+  try {
+    return localStorage.getItem(GRANTED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** iPhone/iPad - dort entscheidet die Safari-Einstellung, ob jedes Mal gefragt wird. */
+export function isAppleMobile(): boolean {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+}
+
 /**
  * Startet die Kamera im `video`-Element und meldet den ersten erkannten Barcode an `onCode`.
  * Liefert eine Stopp-Funktion (Kamera aus). Fehler kommen als `ScannerError` zurück.
@@ -41,18 +108,19 @@ export async function startBarcodeScanner(
 ): Promise<{ stop: () => void } | { error: ScannerError }> {
   if (!navigator.mediaDevices?.getUserMedia) return { error: 'unsupported' }
 
+  let stream: MediaStream
+  try {
+    stream = await acquireCamera()
+  } catch (e) {
+    return { error: classify(e) }
+  }
+  video.srcObject = stream
+  video.setAttribute('playsinline', 'true')
+  await video.play().catch(() => undefined)
+
   const Native = (window as unknown as { BarcodeDetector?: DetectorCtor }).BarcodeDetector
   const nativeFormats = Native?.getSupportedFormats ? await Native.getSupportedFormats().catch(() => []) : []
   if (Native && FORMATS.some((f) => nativeFormats.includes(f))) {
-    let stream: MediaStream
-    try {
-      stream = await navigator.mediaDevices.getUserMedia(CAMERA)
-    } catch (e) {
-      return { error: classify(e) }
-    }
-    video.srcObject = stream
-    video.setAttribute('playsinline', 'true')
-    await video.play().catch(() => undefined)
     const detector = new Native({ formats: FORMATS.filter((f) => nativeFormats.includes(f)) })
     let stopped = false
     const loop = async () => {
@@ -72,8 +140,7 @@ export async function startBarcodeScanner(
     return {
       stop: () => {
         stopped = true
-        stream.getTracks().forEach((t) => t.stop())
-        video.srcObject = null
+        parkCamera(video)
       },
     }
   }
@@ -88,13 +155,21 @@ export async function startBarcodeScanner(
     ])
     const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 120 })
     let done = false
-    const controls = await reader.decodeFromConstraints(CAMERA, video, (result) => {
+    // Nur die Erkennung läuft über ZXing - den Stream verwaltet die App selbst, damit er nach
+    // dem Scan erhalten bleibt (decodeFromConstraints würde ihn jedes Mal neu anfordern).
+    const controls = reader.scan(video, (result) => {
       if (!result || done) return
       done = true
       onCode(result.getText())
     })
-    return { stop: () => controls.stop() }
+    return {
+      stop: () => {
+        controls.stop()
+        parkCamera(video)
+      },
+    }
   } catch (e) {
+    parkCamera(video)
     return { error: classify(e) }
   }
 }
